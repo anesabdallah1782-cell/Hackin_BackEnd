@@ -1,4 +1,4 @@
-# Algeria Green Campaigns API — التشجير & التنظيف
+# Algeria Green Campaigns API —
 
 Backend for an environmental volunteering platform in Algeria: **tree-planting** and **cleanup**
 campaigns with map discovery, capacity-safe registration, on-site attendance verification,
