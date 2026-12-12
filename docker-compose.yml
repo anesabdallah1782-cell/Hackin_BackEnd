@@ -28,7 +28,6 @@ services:
       - "${API_PORT:-8000}:8000"
     volumes:
       - media:/app/media            # citizens' suggestion photos
-      - hf-cache:/home/appuser/.cache/huggingface  # downloaded model
     depends_on:
       db:
         condition: service_healthy
@@ -41,4 +40,3 @@ services:
 volumes:
   pgdata:
   media:
-  hf-cache:

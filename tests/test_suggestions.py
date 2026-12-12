@@ -1,12 +1,15 @@
+import base64
 import io
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+from pydantic import SecretStr
 
 from app.core.config import settings
 from app.models import ActivityType
-from app.services import ml_service
+from app.services import gemini_service
 from tests.conftest import auth
 
 
@@ -16,21 +19,38 @@ def _png(color=(120, 90, 60), size=(64, 48)) -> bytes:
     return buf.getvalue()
 
 
+class FakeGemini:
+    """Stands in for `genai.Client`: answers with `answer`, or raises `error`."""
+
+    def __init__(self):
+        self.answer = "Cleaning Required: YES"
+        self.error: Exception | None = None
+        self.requests: list[dict] = []
+        self.aio = SimpleNamespace(interactions=SimpleNamespace(create=self._create))
+
+    async def _create(self, **request):
+        self.requests.append(request)
+        if self.error:
+            raise self.error
+        return SimpleNamespace(output_text=self.answer, status="completed")
+
+
+class FakeStatusError(Exception):
+    def __init__(self, status_code, message=""):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class FakeTimeoutError(Exception):
+    pass
+
+
 @pytest.fixture
 def model(monkeypatch):
-    """Stub the Keras model: returns the sigmoid score set in `model.score`."""
-
-    class Stub:
-        score = 0.9
-        seen_shapes: list = []
-
-    def fake_predict(img):
-        Stub.seen_shapes.append(ml_service._preprocess(img).shape)
-        return Stub.score
-
-    monkeypatch.setattr(ml_service, "_status", "ready")
-    monkeypatch.setattr(ml_service, "_predict_blocking", fake_predict)
-    return Stub
+    fake = FakeGemini()
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", SecretStr("test-key"))
+    monkeypatch.setattr(gemini_service, "_client", lambda: fake)
+    return fake
 
 
 def _upload(client, user, data=None, location="Oued Smar, Algiers", filename="place.png"):
@@ -49,8 +69,12 @@ async def test_dirty_photo_is_accepted_and_listed_for_admins(client, factory, mo
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["status"] == "pending" and body["citizen_name"] == "Amina Haddad"
-    assert body["location"] == "Oued Smar, Algiers" and body["dirty_confidence"] == 0.9
-    assert model.seen_shapes == [(1, 224, 224, 3)]  # same preprocessing as the original model
+    assert body["location"] == "Oued Smar, Algiers" and body["dirty_confidence"] == 1.0
+    (request,) = model.requests  # exactly one call per photo
+    text, image = request["input"]
+    assert request["model"] == "gemini-4-hydrogen" and request["store"] is False
+    assert text == {"type": "text", "text": gemini_service.PROMPT}
+    assert image["mime_type"] == "image/png" and base64.b64decode(image["data"]) == _png()
     stored = Path(settings.MEDIA_DIR) / body["image_url"].removeprefix("/media/")
     assert stored.read_bytes() == _png()
 
@@ -68,7 +92,7 @@ async def test_dirty_photo_is_accepted_and_listed_for_admins(client, factory, mo
 
 async def test_clean_photo_is_refused_and_not_stored(client, factory, model):
     citizen, admin = await factory.user(), await factory.admin()
-    model.score = 0.2
+    model.answer = "Cleaning Required: NO"
 
     r = await _upload(client, citizen)
     assert r.status_code == 422
@@ -96,11 +120,65 @@ async def test_upload_validation(client, factory, model):
     assert (await _upload(client, admin)).status_code == 403  # citizens only
     r = await client.post("/suggestions", files={"image": ("p.png", _png(), "image/png")}, data={"location": "x"})
     assert r.status_code == 401
+    assert model.requests == []  # nothing invalid reaches Gemini
 
 
-async def test_model_unavailable_returns_503(client, factory):
+@pytest.mark.parametrize("fmt, mime, ext", [("JPEG", "image/jpeg", ".jpg"), ("WEBP", "image/webp", ".webp")])
+async def test_mime_type_comes_from_the_image_itself(client, factory, model, fmt, mime, ext):
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (120, 90, 60)).save(buf, format=fmt)
+    r = await _upload(client, await factory.user(), data=buf.getvalue())  # uploaded as "place.png", image/png
+    assert r.status_code == 201, r.text
+    assert model.requests[0]["input"][1]["mime_type"] == mime and r.json()["image_url"].endswith(ext)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Cleaning Required: YES", True),
+        ("Cleaning Required: NO", False),
+        ("**Cleaning Required:** yes.\nNo people are visible.", True),
+        ("The beach is tidy.\n\nCleaning Required: NO", False),
+        ("NO", False),
+        ("Cleaning Required: YES / NO", None),
+        ("Cleaning Required: YES\nCleaning Required: NO", None),
+        ("I cannot tell from this image.", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_parse_answer(text, expected):
+    assert gemini_service.parse_answer(text) is expected
+
+
+@pytest.mark.parametrize(
+    "error, reason",
+    [
+        (FakeStatusError(429), "rate_limited"),
+        (FakeStatusError(400, "API key not valid. Please pass a valid API key."), "invalid_api_key"),
+        (FakeStatusError(403), "invalid_api_key"),
+        (FakeStatusError(500), "http_500"),
+        (FakeTimeoutError(), "timeout"),
+        (ConnectionError(), "connection_error"),
+    ],
+)
+async def test_gemini_errors_return_503(client, factory, model, error, reason):
+    model.error = error
+    r = await _upload(client, await factory.user())
+    assert r.status_code == 503
+    assert r.json()["error"]["code"] == "model_unavailable"
+    assert r.json()["error"]["details"] == {"model_status": reason}
+
+
+async def test_unclear_answer_is_neither_accepted_nor_refused(client, factory, model):
+    model.answer = "Cleaning Required: YES / NO"
+    r = await _upload(client, await factory.user())
+    assert r.status_code == 503 and r.json()["error"]["details"] == {"model_status": "unclear_answer"}
+
+
+async def test_missing_api_key_returns_503(client, factory):
     citizen = await factory.user()
-    r = await _upload(client, citizen)  # model disabled in tests
+    r = await _upload(client, citizen)  # no API key in tests
     assert r.status_code == 503 and r.json()["error"]["code"] == "model_unavailable"
 
 

@@ -10,7 +10,7 @@ from app.models.enums import SuggestionStatus, pg_enum
 
 
 class CleanupSuggestion(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A citizen's photo of a dirty place, accepted only after the ML model classified it as Dirty."""
+    """A citizen's photo of a dirty place, accepted only after Gemini found that it needs cleaning."""
 
     __tablename__ = "cleanup_suggestions"
 

@@ -12,7 +12,9 @@ class SuggestionRead(BaseModel):
     citizen_name: str
     location: str
     image_url: str = Field(description="Path of the photo, relative to the API host (e.g. /media/suggestions/…)")
-    dirty_confidence: float = Field(description="Model confidence that the photo shows a dirty place, 0..1")
+    dirty_confidence: float = Field(
+        description="Always 1.0 since Gemini answers YES / NO; older suggestions keep their 0..1 score"
+    )
     status: SuggestionStatus
     event_id: uuid.UUID | None
     addressed_at: datetime | None

@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from app.core.exceptions import AppError, BadRequestError, ConflictError, NotFou
 from app.core.time import utcnow
 from app.models import ActivityType, CleanupSuggestion, EventStatus, SuggestionStatus, User
 from app.schemas.suggestion import SuggestionRead
-from app.services import ml_service
+from app.services import gemini_service
 from app.services.event_service import get_event_or_404
 
 Sug = CleanupSuggestion
@@ -46,7 +47,7 @@ def _to_read(s: CleanupSuggestion, citizen_name: str) -> SuggestionRead:
 
 
 async def create_suggestion(session: AsyncSession, citizen: User, location: str, data: bytes) -> SuggestionRead:
-    """Accept the photo only if the model classifies it as a dirty place."""
+    """Accept the photo only if Gemini finds that the place needs cleaning."""
     location = location.strip()
     if not location:
         raise BadRequestError("Location is required", code="location_required")
@@ -58,32 +59,31 @@ async def create_suggestion(session: AsyncSession, citizen: User, location: str,
         raise BadRequestError(f"The image must be at most {settings.MAX_UPLOAD_MB} MB", code="image_too_large")
 
     try:
-        img, ext = ml_service.read_image(data)
-    except ml_service.InvalidImageError as exc:
+        photo = await asyncio.to_thread(gemini_service.read_image, data)
+    except gemini_service.InvalidImageError as exc:
         raise BadRequestError(str(exc), code="invalid_image") from exc
+    await session.commit()  # give the database connection back while waiting for Gemini
     try:
-        prediction = await ml_service.predict(img)
-    except ml_service.ModelUnavailableError as exc:
+        is_dirty = await gemini_service.cleaning_required(photo)
+    except gemini_service.ModelUnavailableError as exc:
         raise ServiceUnavailableError(
             "Image verification is not available right now, please try again later",
             code="model_unavailable",
             details={"model_status": str(exc)},
         ) from exc
 
-    if not prediction.is_dirty:
+    if not is_dirty:
         raise ImageRefusedError(
             "Suggestion refused: the photo does not show an unclean place",
-            details={"label": prediction.label, "confidence": round(prediction.confidence, 4)},
+            details={"label": "Clean", "confidence": 1.0},  # Gemini answers YES / NO, without a score
         )
 
-    relative = f"{SUGGESTIONS_SUBDIR}/{uuid.uuid4().hex}.{ext}"
+    relative = f"{SUGGESTIONS_SUBDIR}/{uuid.uuid4().hex}.{photo.extension}"
     target = media_root() / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
 
-    suggestion = Sug(
-        citizen_id=citizen.id, location=location, image_path=relative, dirty_confidence=prediction.dirty_score
-    )
+    suggestion = Sug(citizen_id=citizen.id, location=location, image_path=relative, dirty_confidence=1.0)
     session.add(suggestion)
     try:
         await session.commit()

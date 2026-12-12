@@ -9,9 +9,7 @@ pyjwt>=2.8
 argon2-cffi>=23.1
 python-multipart>=0.0.9
 tzdata>=2024.1
-# Citizens' suggestions: garbage-detection model (Keras)
-tensorflow>=2.18
-huggingface-hub>=0.24
+# Citizens' suggestions: photo check with Google Gemini
+google-genai>=3.9
 pillow>=10.0
-numpy>=1.26
 # Algeria Green Campaigns API 

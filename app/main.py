@@ -16,7 +16,7 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
 from app.core.exceptions import register_exception_handlers
-from app.services import ml_service
+from app.services import gemini_service
 from app.services.event_service import sync_event_statuses
 from app.services.suggestion_service import media_root
 
@@ -59,8 +59,8 @@ async def _check_database() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await _check_database()
-    # Download + load the garbage-detection model without blocking startup.
-    model_task = asyncio.create_task(ml_service.load_model())
+    if gemini_service.status() != "ready":
+        logger.warning("GEMINI_API_KEY is not set: citizens' photo suggestions will be refused with 503")
     task = None
     if settings.EVENT_STATUS_SYNC_SECONDS > 0:
         task = asyncio.create_task(_event_status_loop(settings.EVENT_STATUS_SYNC_SECONDS))
@@ -69,7 +69,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
-    model_task.cancel()
+    await gemini_service.close()
     await engine.dispose()
 
 
@@ -122,7 +122,7 @@ def create_app() -> FastAPI:
     async def health() -> dict[str, str]:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
-        return {"status": "ok", "database": "ok", "model": ml_service.status()}
+        return {"status": "ok", "database": "ok", "model": gemini_service.status()}
 
     return app
 

@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _INSECURE_DEFAULT_SECRET = "change-me-in-production"
@@ -33,11 +33,8 @@ class Settings(BaseSettings):
     # Background task that advances event statuses by the clock (0 disables it)
     EVENT_STATUS_SYNC_SECONDS: int = 60
 
-    # Citizens' suggestions: Keras model that classifies a photo as Dirty / Clean
-    ML_MODEL_ENABLED: bool = True  # false: uploads are refused with 503 (used by tests)
-    ML_MODEL_REPO_ID: str = "nonamelife/garbage-detection-model"
-    ML_MODEL_FILENAME: str = "model.keras"
-    ML_DIRTY_THRESHOLD: float = 0.5  # sigmoid output above this = Dirty
+    # Citizens' suggestions: photos are checked by Google Gemini. Empty: uploads are refused with 503.
+    GEMINI_API_KEY: SecretStr = SecretStr("")
     MEDIA_DIR: str = "media"  # uploaded suggestion photos, served at /media
     MAX_UPLOAD_MB: int = 8
 

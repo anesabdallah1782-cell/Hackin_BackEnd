@@ -76,20 +76,23 @@ tests/         integration tests against real PostgreSQL (incl. concurrency)
 | GET | `/points/history` · `/points/history/{user_id}` | auth · admin | Paginated ledger |
 | GET | `/analytics/overview` | admin | Participation analytics by activity type and top wilayas |
 | GET | `/meta/wilayas` | public | 58 wilayas (code, name, Arabic name) |
-| POST | `/suggestions` | citizen | Multipart `image` (JPG/PNG, ≤ 8 MB) + `location`. Accepted (201) only if the garbage-detection model classifies the photo as **Dirty**; otherwise 422 `image_not_dirty`. 503 `model_unavailable` while the model is loading |
+| POST | `/suggestions` | citizen | Multipart `image` (JPG/PNG/WebP, ≤ 8 MB) + `location`. Accepted (201) only if Gemini answers that the place **needs cleaning**; otherwise 422 `image_not_dirty`. 503 `model_unavailable` if Gemini cannot be reached or gives no clear answer |
 | GET | `/suggestions` | admin | Citizens' suggestions, newest first. Filters: `q` (location or citizen name), `status=pending\|addressed`, `limit`/`offset` |
 | POST | `/suggestions/{id}/address` | admin | `{event_id}`: link the suggestion to the **cleanup** campaign organized for it (status becomes `addressed`) |
 
 Errors use a single format: `{"error": {"code": "event_full", "message": "...", "details": null}}`.
 
-## Citizens' suggestions (garbage-detection model)
+## Citizens' suggestions (photo check with Google Gemini)
 
-- Model: `model.keras` from the Hugging Face repo `nonamelife/garbage-detection-model` (binary sigmoid; score > `ML_DIRTY_THRESHOLD`, default 0.5, means Dirty).
-  It is downloaded to the Hugging Face cache and loaded once, in a background thread at startup, so the API is usable meanwhile; `/health` reports `model: loading | ready | failed | disabled`.
-- Preprocessing matches the original demo: RGB, resized to 224×224 (nearest), scaled to [0, 1].
+- Photos are checked by Google's hosted `gemini-4-hydrogen` model through the Google GenAI SDK (Interactions API); nothing runs locally. The code is in `app/services/gemini_service.py`.
+- Set `GEMINI_API_KEY` in `.env` (create a key at https://aistudio.google.com/apikey). `/health` reports `model: ready` when a key is set, `disabled` otherwise; it does not contact Google.
+- Gemini must answer `Cleaning Required: YES` or `NO`. YES stores the suggestion; NO refuses it with 422 `image_not_dirty`.
+- The free tier allowed 20 requests per day for this model in December 2026. Answers usually take 5 to 20 s.
+- Invalid images never reach Gemini. Timeouts (60 s), connection errors, quota limits, an invalid key or an unclear answer return 503 `model_unavailable`, with the reason in `details.model_status` and in the server log. Only Google's 5xx errors are retried, once.
+- `dirty_confidence` is always 1.0 for new suggestions, because Gemini gives no score.
+- Requests are sent with `store=false`, so photos are not kept in Google's interaction history. Google's own data-use terms still apply.
 - Only accepted photos are stored, under `MEDIA_DIR` (default `media/`, a Docker volume), with random file names, and served at `/media/...`.
-- Settings: `ML_MODEL_ENABLED`, `ML_MODEL_REPO_ID`, `ML_MODEL_FILENAME`, `ML_DIRTY_THRESHOLD`, `MEDIA_DIR`, `MAX_UPLOAD_MB` (see `.env.example`).
-- Tests stub the model (`ML_MODEL_ENABLED=false`), so `pytest` does not need TensorFlow to download anything.
+- Tests fake the Gemini client, so `pytest` needs no key and never calls Google.
 
 ## Key business rules & guarantees
 

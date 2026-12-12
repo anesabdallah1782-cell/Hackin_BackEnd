@@ -16,10 +16,10 @@ router = APIRouter(prefix="/suggestions", tags=["suggestions"])
 async def create_suggestion(
     citizen: CitizenUser,
     session: DbSession,
-    image: UploadFile = File(description="JPG or PNG photo of the place"),
+    image: UploadFile = File(description="JPG, PNG or WebP photo of the place"),
     location: str = Form(max_length=300, description="Where the place is, e.g. 'Oued Smar, Algiers'"),
 ) -> SuggestionRead:
-    """Suggest a dirty place to clean. The photo is checked by the garbage-detection model:
+    """Suggest a dirty place to clean. The photo is checked by Google Gemini:
     accepted (201) only if it shows an unclean place, otherwise refused with 422 `image_not_dirty`."""
     data = await image.read(settings.MAX_UPLOAD_MB * 1024 * 1024 + 1)
     return await suggestion_service.create_suggestion(session, citizen, location, data)
