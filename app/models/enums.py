@@ -27,6 +27,11 @@ class RegistrationStatus(enum.StrEnum):
     CANCELLED = "cancelled"
 
 
+class SuggestionStatus(enum.StrEnum):
+    PENDING = "pending"  # verified by the model, waiting for an admin
+    ADDRESSED = "addressed"  # an admin organized a cleanup campaign for it
+
+
 class PointsSourceType(enum.StrEnum):
     EVENT_ATTENDANCE = "event_attendance"
 

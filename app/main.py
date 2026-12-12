@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
@@ -15,7 +16,9 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
 from app.core.exceptions import register_exception_handlers
+from app.services import ml_service
 from app.services.event_service import sync_event_statuses
+from app.services.suggestion_service import media_root
 
 logging.basicConfig(level=settings.LOG_LEVEL, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 logger = logging.getLogger("app")
@@ -56,6 +59,8 @@ async def _check_database() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     await _check_database()
+    # Download + load the garbage-detection model without blocking startup.
+    model_task = asyncio.create_task(ml_service.load_model())
     task = None
     if settings.EVENT_STATUS_SYNC_SECONDS > 0:
         task = asyncio.create_task(_event_status_loop(settings.EVENT_STATUS_SYNC_SECONDS))
@@ -64,6 +69,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+    model_task.cancel()
     await engine.dispose()
 
 
@@ -108,11 +114,15 @@ def create_app() -> FastAPI:
 
     app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
+    # Photos of citizens' suggestions (random file names).
+    media_root().mkdir(parents=True, exist_ok=True)
+    app.mount("/media", StaticFiles(directory=media_root()), name="media")
+
     @app.get("/health", tags=["meta"])
     async def health() -> dict[str, str]:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
-        return {"status": "ok", "database": "ok"}
+        return {"status": "ok", "database": "ok", "model": ml_service.status()}
 
     return app
 

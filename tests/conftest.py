@@ -12,6 +12,8 @@ TEST_DATABASE_URL = os.environ.get(
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["EVENT_STATUS_SYNC_SECONDS"] = "0"
 os.environ["ENVIRONMENT"] = "test"
+os.environ["ML_MODEL_ENABLED"] = "false"  # tests stub the model (see test_suggestions.py)
+os.environ["MEDIA_DIR"] = os.path.join(os.environ.get("TMPDIR", "/tmp"), "hackin-test-media")
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-that-is-at-least-32-bytes-long")
 
 from collections.abc import AsyncIterator  # noqa: E402

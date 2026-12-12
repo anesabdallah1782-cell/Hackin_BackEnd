@@ -50,7 +50,7 @@ app/
   services/    business logic and transactions (registration, attendance, leaderboard, …)
   api/deps.py  get_current_user, get_current_user_optional, require_admin, require_citizen
   api/v1/      routers: auth, users, events, leaderboard, points, meta/analytics
-alembic/       migrations (0001 = full initial schema + ledger trigger)
+alembic/       migrations (0001 = full initial schema + ledger trigger, 0002 = cleanup suggestions)
 scripts/       create_admin.py
 seed.py        sample campaigns across Algiers, Oran, Constantine, Blida, and more
 tests/         integration tests against real PostgreSQL (incl. concurrency)
@@ -76,8 +76,20 @@ tests/         integration tests against real PostgreSQL (incl. concurrency)
 | GET | `/points/history` · `/points/history/{user_id}` | auth · admin | Paginated ledger |
 | GET | `/analytics/overview` | admin | Participation analytics by activity type and top wilayas |
 | GET | `/meta/wilayas` | public | 58 wilayas (code, name, Arabic name) |
+| POST | `/suggestions` | citizen | Multipart `image` (JPG/PNG, ≤ 8 MB) + `location`. Accepted (201) only if the garbage-detection model classifies the photo as **Dirty**; otherwise 422 `image_not_dirty`. 503 `model_unavailable` while the model is loading |
+| GET | `/suggestions` | admin | Citizens' suggestions, newest first. Filters: `q` (location or citizen name), `status=pending\|addressed`, `limit`/`offset` |
+| POST | `/suggestions/{id}/address` | admin | `{event_id}`: link the suggestion to the **cleanup** campaign organized for it (status becomes `addressed`) |
 
 Errors use a single format: `{"error": {"code": "event_full", "message": "...", "details": null}}`.
+
+## Citizens' suggestions (garbage-detection model)
+
+- Model: `model.keras` from the Hugging Face repo `nonamelife/garbage-detection-model` (binary sigmoid; score > `ML_DIRTY_THRESHOLD`, default 0.5, means Dirty).
+  It is downloaded to the Hugging Face cache and loaded once, in a background thread at startup, so the API is usable meanwhile; `/health` reports `model: loading | ready | failed | disabled`.
+- Preprocessing matches the original demo: RGB, resized to 224×224 (nearest), scaled to [0, 1].
+- Only accepted photos are stored, under `MEDIA_DIR` (default `media/`, a Docker volume), with random file names, and served at `/media/...`.
+- Settings: `ML_MODEL_ENABLED`, `ML_MODEL_REPO_ID`, `ML_MODEL_FILENAME`, `ML_DIRTY_THRESHOLD`, `MEDIA_DIR`, `MAX_UPLOAD_MB` (see `.env.example`).
+- Tests stub the model (`ML_MODEL_ENABLED=false`), so `pytest` does not need TensorFlow to download anything.
 
 ## Key business rules & guarantees
 
